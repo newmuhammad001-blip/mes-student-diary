@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function me() { return get(userPath(request.auth.uid)).data; }
+    function hasUser() { return signedIn() && exists(userPath(request.auth.uid)); }
+    function isHead() { return hasUser() && me().role == 'head'; }
+    function isHeadEmail() { return signedIn() && request.auth.token.email.lower() in ['new.muhammad001@gmail.com']; }
+    function isAdminOf(campus) { return hasUser() && me().role == 'admin' && campus in me().adminCampuses; }
+    function isParentOf(campus, level) { return hasUser() && me().role == 'parent' && me().campus == campus && me().level == level; }
+
+    // ---- members ----
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isHead());
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == (isHeadEmail() ? 'head' : 'parent')
+        && request.resource.data.level == null
+        && request.resource.data.adminCampuses.size() == 0;
+      allow update: if signedIn() && (
+        isHead()
+        || (request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photo', 'fcmTokens']))
+        || (request.auth.uid == uid && isHeadEmail() && request.resource.data.role == 'head'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'adminCampuses'])));
+      allow delete: if isHead() && request.auth.uid != uid;
+    }
+
+    // ---- naam / nickname (sab login wale padh sakte hain, sirf Head Minister badal sakta hai) ----
+    match /names/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isHead();
+      allow delete: if isHead();
+    }
+
+    // ---- diary messages ----
+    match /groups/{group}/messages/{mid} {
+      allow read: if isHead() || isAdminOf(group.split('_')[0])
+        || isParentOf(group.split('_')[0], group.split('_')[1]);
+      allow create: if (isHead() || isAdminOf(group.split('_')[0]))
+        && request.resource.data.senderUid == request.auth.uid;
+      allow update: if isParentOf(group.split('_')[0], group.split('_')[1])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen'])
+        && request.resource.data.seen.diff(resource.data.seen).affectedKeys().hasOnly([request.auth.uid]);
+      allow delete: if isHead()
+        || (isAdminOf(group.split('_')[0]) && resource.data.senderUid == request.auth.uid);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
